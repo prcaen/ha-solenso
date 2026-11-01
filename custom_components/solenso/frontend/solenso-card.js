@@ -126,6 +126,19 @@ function fmt(hass, entityId, fallbackDigits = 1) {
   };
 }
 
+// Puissance lisible : en watts jusqu'à 999 W, en kilowatts au-delà (1 kW, 1,2 kW).
+function fmtW(hass, w) {
+  if (w == null || !Number.isFinite(w)) return { value: "—", unit: "" };
+  const lang = hass.locale?.language || "en";
+  if (Math.abs(w) >= 1000) {
+    return {
+      value: (w / 1000).toLocaleString(lang, { maximumFractionDigits: 1 }),
+      unit: "kW",
+    };
+  }
+  return { value: Math.round(w).toLocaleString(lang), unit: "W" };
+}
+
 function relTime(hass, iso) {
   const d = new Date(iso);
   if (isNaN(d)) return "";
@@ -373,13 +386,13 @@ class SolensoCard extends HTMLElement {
     const els = this._els;
 
     els.title.textContent = cfg.name || station.name;
-    const p = fmt(hass, station.entities.power, 0);
+    const power = num(hass, station.entities.power);
+    const p = power != null ? fmtW(hass, power) : fmt(hass, station.entities.power, 0);
     els.v.textContent = p.value;
     els.u.textContent = p.unit;
 
     // Ligne d'état : veille si la puissance est nulle et la dernière remontée ancienne.
     const lastIso = hass.states[station.entities.last_update]?.state;
-    const power = num(hass, station.entities.power);
     const asleep = power === 0 && lastIso && Date.now() - new Date(lastIso) > 60 * 60000;
     const parts = [];
     if (station.micros.length) {
@@ -398,13 +411,14 @@ class SolensoCard extends HTMLElement {
         const w = p.power ?? num(hass, station.micros[p.micro].entities.power);
         const ratio = w == null ? 0 : w / (cfg.peak_power || 350);
         els.cells[i]?.setAttribute("fill", cellColor(ratio));
+        const pw = fmtW(hass, w);
         const txt = els.texts[i];
         if (txt) {
-          txt.textContent = w == null ? "" : `${Math.round(w)} W`;
+          txt.textContent = w == null ? "" : `${pw.value} ${pw.unit}`;
           txt.setAttribute("fill", ratio > 0.55 ? "#0c1424" : "rgba(255,255,255,.92)");
         }
         const title = els.cells[i]?.querySelector("title");
-        if (title) title.textContent = `${panelLabel(tr, station, panels, i)}: ${w == null ? "—" : Math.round(w) + " W"}`;
+        if (title) title.textContent = `${panelLabel(tr, station, panels, i)}: ${w == null ? "—" : `${pw.value} ${pw.unit}`}`;
       });
     } else {
       const peak = (cfg.peak_power || 350) * Math.max(
