@@ -74,6 +74,8 @@ class StationData:
     daylight: bool = False
     # Mesures par onduleur du jour et de la veille ({jour: {id onduleur: série}}).
     days: dict[date, dict[int, MicroDay]] = field(default_factory=dict)
+    # warn_data de chaque appareil, par numéro de série.
+    warns: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _last(values: list[float], index: int) -> float | None:
@@ -125,18 +127,15 @@ def is_daylight(hass: HomeAssistant, when: datetime) -> bool:
         return False
 
 
-def _positions(items: list[dict[str, Any]]) -> dict[int, dict[int, dict[str, int]]]:
-    """Position de chaque entrée PV : {id onduleur: {port: {\"row\", \"column\", \"array\"}}}."""
-    positions: dict[int, dict[int, dict[str, int]]] = {}
-    for item in sorted(items, key=lambda i: (i.get("mi_id") or 0, i.get("port") or 0)):
+def _positions(items: list[dict[str, Any]]) -> dict[int, dict[str, int]]:
+    """Première position connue de chaque onduleur (le port 1 pour un onduleur à plusieurs entrées)."""
+    positions: dict[int, dict[str, int]] = {}
+    for item in sorted(items, key=lambda i: (i.get("port") or 0)):
         try:
             micro_id, row, column = int(item["mi_id"]), int(item["x"]), int(item["y"])
         except (KeyError, TypeError, ValueError):
             continue
-        port = int(item.get("port") or 1)
-        positions.setdefault(micro_id, {}).setdefault(
-            port, {"row": row, "column": column, "array": int(item.get("aid") or 0)}
-        )
+        positions.setdefault(micro_id, {"row": row, "column": column, "array": int(item.get("aid") or 0)})
     return positions
 
 
@@ -157,8 +156,8 @@ class SolensoCoordinator(DataUpdateCoordinator[dict[int, StationData]]):
         self.stations: list[dict[str, Any]] = entry.data[CONF_STATIONS]
         # Inventaire des micro-onduleurs par centrale : {sid: [micro, ...]}
         self.micros: dict[int, list[dict[str, Any]]] = {}
-        # Position de chaque entrée PV sur le plan : {sid: {id onduleur: {port: {"row", "column", "array"}}}}
-        self.layout: dict[int, dict[int, dict[int, dict[str, int]]]] = {}
+        # Position de chaque onduleur sur le plan : {sid: {id onduleur: {"row", "column", "array"}}}
+        self.layout: dict[int, dict[int, dict[str, int]]] = {}
         self._micros_fetched_at: datetime | None = None
         self._module_warned = False
         # Dernière relecture de la veille : {sid: (jour, mesures, lue à)}
@@ -220,14 +219,6 @@ class SolensoCoordinator(DataUpdateCoordinator[dict[int, StationData]]):
         station = StationData(
             real=await self.api.get_station_real_data(sid), daylight=is_daylight(self.hass, now)
         )
-        # Compteur d'achat/vente découvert après le démarrage : recharger pour créer ses capteurs.
-        if (
-            isinstance(station.real.get("reflux_station_data"), dict)
-            and previous is not None
-            and not isinstance(previous.real.get("reflux_station_data"), dict)
-        ):
-            _LOGGER.info("Compteur d'achat/vente disponible, rechargement de l'intégration")
-            self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
 
         try:
             station.dtus = {d["id"]: d for d in await self.api.get_dtus(sid) if "id" in d}
@@ -237,6 +228,17 @@ class SolensoCoordinator(DataUpdateCoordinator[dict[int, StationData]]):
             _LOGGER.debug("État des DTU indisponible : %s", err)
             station.dtus = previous.dtus if previous else {}
 
+        try:
+            nodes = list(await self.api.get_device_tree(sid))
+            while nodes:
+                node = nodes.pop()
+                nodes.extend(node.get("children") or [])
+                if node.get("sn"):
+                    station.warns[node["sn"]] = node.get("warn_data") or {}
+        except SolensoAuthError:
+            raise
+        except SolensoError as err:
+            _LOGGER.debug("État des appareils indisponible : %s", err)
         if not self.micros.get(sid):
             return station
         try:

@@ -182,6 +182,14 @@ class SolensoApi:
             data = data.get("list")
         return [item for item in data or [] if isinstance(item, dict)]
 
+
+
+    async def get_device_tree(self, sid: int) -> list[dict[str, Any]]:
+        """Arbre DTU -> micro-onduleurs, avec warn_data (connexion, alerte)."""
+        res = await self._gateway_authed(
+            "pvm/station_select_device_of_tree", {"id": sid}
+        )
+        return [d for d in res.get("data") or [] if isinstance(d, dict)]
     # --- Appareils (API Hoymiles) --------------------------------------------
 
     async def _hoymiles_list(self, path: str, body: dict[str, Any]) -> list[dict[str, Any]]:

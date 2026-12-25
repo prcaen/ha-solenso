@@ -96,6 +96,58 @@ show_values: true     # watts affichés sur chaque panneau
 
 Les panneaux sont placés **comme sur le toit**, d'après la page « Agencement » de monitor.solenso.net : l'intégration lit la position de chaque entrée PV (attributs `panels` du capteur de puissance de chaque micro-onduleur). **Une cellule par panneau PV**, même quand un micro-onduleur en alimente plusieurs : compteur de panneaux, puissance affichée et éclairage sont ceux de chaque panneau. Avec plusieurs toitures, chacune forme un bloc. Les panneaux sans position, ou toute la centrale si l'agencement n'est pas renseigné chez Solenso, sont rangés par nom d'appareil. Indiquer `columns` impose une grille simple à la place du plan.
 
+## Carte « Alertes solaires »
+
+Cette carte résume en un seul endroit les alertes et les déconnexions de la DTU et des micro-onduleurs. Elle s'appuie sur ces capteurs binaires :
+
+| Capteur | Appareil | Remarque |
+|---|---|---|
+| Alerte | DTU et micro-onduleurs | diagnostic, état renvoyé par le cloud |
+| Connecté | micro-onduleurs | diagnostic |
+| Connexion au cloud | DTU | diagnostic |
+| État global | centrale | résumé, ignoré par la carte pour éviter les doublons |
+
+Dans un tableau de bord : **Ajouter une carte** → **Manuel**, puis coller :
+
+```yaml
+type: markdown
+title: Alertes solaires
+content: >
+  {% set ids = integration_entities('solenso')
+       | select('match', 'binary_sensor\.') | list %}
+  {% set nuit = is_state('sun.sun', 'below_horizon') %}
+  {% set ns = namespace(pb=[], inconnu=[], total=0) %}
+  {% for e in ids if 'etat_global' not in e %}
+    {% set type = state_attr(e, 'device_class') %}
+    {% set nom = state_attr(e, 'friendly_name') or e %}
+    {% set ns.total = ns.total + 1 %}
+    {% if states(e) in ['unavailable', 'unknown'] %}
+      {% set ns.inconnu = ns.inconnu + [nom] %}
+    {% elif type == 'problem' and is_state(e, 'on') %}
+      {% set ns.pb = ns.pb + [nom] %}
+    {% elif type == 'connectivity' and is_state(e, 'off')
+            and not (nuit and 'micro_onduleur' in e) %}
+      {% set ns.pb = ns.pb + [nom ~ ' : déconnecté'] %}
+    {% endif %}
+  {% endfor %}
+  {% if ns.pb %}
+  ## ⚠️ {{ ns.pb | count }} problème(s)
+  {% for p in ns.pb %}
+  - {{ p }}
+  {% endfor %}
+  {% elif ns.total == 0 or ns.inconnu %}
+  ## ❔ État incomplet
+  {% else %}
+  ## ✅ Aucune alerte
+  {% endif %}
+  {% if ns.inconnu %}
+
+  Sans données : {{ ns.inconnu | join(', ') }}
+  {% endif %}
+```
+
+La nuit, la déconnexion d'un micro-onduleur est ignorée. La carte reconnaît les micro-onduleurs et l'état global à leur identifiant d'entité par défaut : si vous renommez ces identifiants, adaptez le modèle.
+
 ## Tableau Énergie
 
 Dans Paramètres → Tableaux de bord → Énergie → **Production solaire**, choisir la statistique **« <centrale> Production »** (identifiant `solenso:production_<n° de centrale>`), et la **Puissance** de la centrale pour la puissance instantanée.
